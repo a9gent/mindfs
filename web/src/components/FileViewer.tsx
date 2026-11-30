@@ -12,7 +12,7 @@ import { isNativeShellRuntime } from "../services/runtime";
 import { useI18n } from "../i18n";
 
 import type { FilePayload } from "../services/file";
-import { fetchFile } from "../services/file";
+import { fetchFile, getStreamingFileURL } from "../services/file";
 import { MAX_FULL_PREVIEW_BYTES, shouldAutoLoadMarkdown } from "../services/filePreview";
 import { FileEditStore, fileEditKey, MAX_EDITABLE_FILE_BYTES } from "../services/fileEditing";
 import { FileEditor } from "./FileEditor";
@@ -147,6 +147,101 @@ function Breadcrumbs({ root, path, onPathClick }: { root?: string; path: string;
   );
 }
 
+function VideoViewer({ root, path }: { root: string; path: string }) {
+  const { t } = useI18n();
+  const [url, setURL] = useState("");
+  const [failed, setFailed] = useState(false);
+  const [poster, setPoster] = useState("");
+  const posterCaptured = useRef(false);
+  const restoringStart = useRef(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    setURL("");
+    setFailed(false);
+    setPoster("");
+    posterCaptured.current = false;
+    restoringStart.current = false;
+    void getStreamingFileURL({ rootId: root, path }).then(next => {
+      if (!cancelled) setURL(next);
+    }).catch(() => {
+      if (!cancelled) setFailed(true);
+    });
+    return () => { cancelled = true; };
+  }, [root, path]);
+  const capturePoster = (video: HTMLVideoElement) => {
+    if (posterCaptured.current || video.videoWidth === 0 || video.videoHeight === 0) return;
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      canvas.getContext("2d")?.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const image = canvas.toDataURL("image/jpeg", 0.82);
+      posterCaptured.current = true;
+      setPoster(image);
+    } catch {
+      // Some remote media sources do not allow canvas capture.
+    }
+  };
+  const handleLoadedData = (event: React.SyntheticEvent<HTMLVideoElement>) => {
+    const video = event.currentTarget;
+    if (posterCaptured.current) return;
+    if (video.duration > 0.5) {
+      video.currentTime = Math.min(1, video.duration / 2);
+    } else {
+      capturePoster(video);
+    }
+  };
+  const handleSeeked = (event: React.SyntheticEvent<HTMLVideoElement>) => {
+    const video = event.currentTarget;
+    if (restoringStart.current) {
+      restoringStart.current = false;
+      return;
+    }
+    capturePoster(video);
+    if (posterCaptured.current && !video.paused) return;
+    if (posterCaptured.current && video.currentTime > 0) {
+      restoringStart.current = true;
+      video.currentTime = 0;
+    }
+  };
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const orientation = window.screen.orientation as ScreenOrientation & {
+      lock?: (orientation: "landscape" | "portrait") => Promise<void>;
+      unlock?: () => void;
+    };
+    const lockToVideoOrientation = () => {
+      if (!video.videoWidth || !video.videoHeight || !orientation?.lock) return;
+      const direction = video.videoWidth > video.videoHeight ? "landscape" : "portrait";
+      void orientation.lock(direction).catch(() => {});
+    };
+    const onFullscreenChange = () => {
+      const isFullscreen = document.fullscreenElement === video
+        || !!document.fullscreenElement?.contains(video)
+        || Boolean((video as HTMLVideoElement & { webkitDisplayingFullscreen?: boolean }).webkitDisplayingFullscreen);
+      if (isFullscreen) lockToVideoOrientation();
+      else orientation?.unlock?.();
+    };
+    video.addEventListener("webkitbeginfullscreen", lockToVideoOrientation);
+    video.addEventListener("webkitendfullscreen", onFullscreenChange);
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    document.addEventListener("webkitfullscreenchange", onFullscreenChange);
+    return () => {
+      video.removeEventListener("webkitbeginfullscreen", lockToVideoOrientation);
+      video.removeEventListener("webkitendfullscreen", onFullscreenChange);
+      document.removeEventListener("fullscreenchange", onFullscreenChange);
+      document.removeEventListener("webkitfullscreenchange", onFullscreenChange);
+      orientation?.unlock?.();
+    };
+  }, [url]);
+  return <div style={{ minHeight: "100%", display: "flex", justifyContent: "center", alignItems: "center", padding: 16, boxSizing: "border-box" }}>
+    {url ? <video ref={videoRef} controls playsInline preload="metadata" poster={poster || undefined} onLoadedData={handleLoadedData} onSeeked={handleSeeked} src={url} style={{ display: "block", maxWidth: "100%", maxHeight: "100%", width: "100%", background: "#000", borderRadius: 8 }} />
+      : <div role="status" style={{ color: "var(--text-secondary)" }}>{t(failed ? "fileViewer.previewFailed" : "fileViewer.previewLoading")}</div>}
+  </div>;
+}
+
 export function FileViewer({ rootPath, onFileOperationComplete, editStore, onFileUpdated, onFileSaved, file, onSessionClick, onPathClick, onFileClick, onSelectionChange, initialScrollTop = 0, onScrollTopChange, isVisible = true }: FileViewerProps) {
   const { t } = useI18n();
   const showOutline = useSyncExternalStore(subscribeMarkdownOutline, isMarkdownOutlineEnabled, () => true);
@@ -262,6 +357,7 @@ export function FileViewer({ rootPath, onFileOperationComplete, editStore, onFil
 
   const ext = file?.ext || (file?.path.includes(".") ? `.${file.path.split(".").pop()}` : "");
   const documentPreviewKind = getDocumentPreviewKind(ext, file?.mime);
+  const isVideo = file?.mime?.startsWith("video/") || [".mp4", ".m4v", ".webm", ".mov", ".ogv", ".3gp"].includes(ext.toLowerCase());
   const usesMarkdownViewer = ext.toLowerCase() === ".md" || ext.toLowerCase() === ".markdown";
   const lineSelectionEnabled = !editSession && !!file
     && !usesMarkdownViewer
@@ -521,7 +617,9 @@ export function FileViewer({ rootPath, onFileOperationComplete, editStore, onFil
 
       {editSession ? <FileEditor key={editKey} actionsTarget={editorActions} store={editStore} editKey={editKey} session={editSession} isVisible={isVisible} onFileUpdated={onFileUpdated} onFileSaved={onFileSaved} onExitError={(error) => showToast(error, false)} /> : <div ref={scrollRef} style={{ flex: 1, minHeight: 0, overflow: documentPreviewKind === "powerpoint" ? "hidden" : "auto", position: "relative", WebkitOverflowScrolling: "touch" }}>
         <div style={{ minWidth: "100%", height: documentPreviewKind === "powerpoint" ? "100%" : undefined, display: "block", background: "transparent" }}>
-          {documentPreviewKind ? (
+          {isVideo && file.root ? (
+            <VideoViewer key={`${file.root}:${file.path}`} root={file.root} path={file.path} />
+          ) : documentPreviewKind ? (
             <DocumentViewer key={`${file.root || ""}:${file.path}`} path={file.path} root={file.root} kind={documentPreviewKind} />
           ) : file.mime?.startsWith("image/") || [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"].includes(ext.toLowerCase()) ? (
             <div style={{ padding: "24px 16px" }}><ImageViewer path={file.path} root={file.root} /></div>

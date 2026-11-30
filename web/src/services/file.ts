@@ -677,6 +677,17 @@ export async function fetchProofProtectedBlob(params: {
   }
 }
 
+export async function getStreamingFileURL(params: { rootId: string; path: string }): Promise<string> {
+  const url = new URL(withRawFlag(buildFileURL(params.rootId, params.path, "full", 0)), window.location.origin);
+  if (e2eeService.isRequired()) {
+    const headers = await e2eeService.fileProofHeaders("GET", url.toString());
+    url.searchParams.set("e2ee_client_id", headers.get("X-MindFS-Client-ID") || "");
+    url.searchParams.set("e2ee_ts", headers.get("X-MindFS-TS") || "");
+    url.searchParams.set("e2ee_proof", headers.get("X-MindFS-Proof") || "");
+  }
+  return url.origin === window.location.origin ? `${url.pathname}${url.search}` : url.toString();
+}
+
 async function unwrapFileResponse(payload: FileResponse): Promise<FilePayload | null> {
   if (payload?.file) {
     return payload.file;

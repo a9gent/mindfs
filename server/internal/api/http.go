@@ -108,6 +108,12 @@ func (h *HTTPHandler) requireRequestProof(r *http.Request) (*e2ee.Session, error
 	clientID := strings.TrimSpace(r.Header.Get(clientIDHeaderName))
 	ts := strings.TrimSpace(r.Header.Get(e2eeTSHeaderName))
 	proof := strings.TrimSpace(r.Header.Get(e2eeProofHeaderName))
+	urlProof := clientID == "" && ts == "" && proof == "" && r.URL.Query().Get("raw") == "1" && strings.HasSuffix(r.URL.Path, "/api/file")
+	if urlProof {
+		clientID = strings.TrimSpace(r.URL.Query().Get("e2ee_client_id"))
+		ts = strings.TrimSpace(r.URL.Query().Get("e2ee_ts"))
+		proof = strings.TrimSpace(r.URL.Query().Get("e2ee_proof"))
+	}
 	if clientID == "" || ts == "" || proof == "" {
 		return nil, errInvalidRequest("e2ee_proof_required")
 	}
@@ -120,7 +126,11 @@ func (h *HTTPHandler) requireRequestProof(r *http.Request) (*e2ee.Session, error
 		return nil, errInvalidRequest("invalid_e2ee_ts")
 	}
 	now := time.Now().UTC()
-	if timestamp.Before(now.Add(-requestProofMaxSkew)) || timestamp.After(now.Add(requestProofMaxSkew)) {
+	maxSkew := requestProofMaxSkew
+	if urlProof {
+		maxSkew = 24 * time.Hour
+	}
+	if timestamp.Before(now.Add(-maxSkew)) || timestamp.After(now.Add(maxSkew)) {
 		return nil, errInvalidRequest("e2ee_proof_expired")
 	}
 	expected := e2ee.BuildRequestProof(sess.Key, r.Method, requestProofPath(r), ts, clientID)
@@ -135,10 +145,25 @@ func requestProofPath(r *http.Request) string {
 		return ""
 	}
 	path := r.URL.EscapedPath()
-	if r.URL.RawQuery == "" {
+	queryParts := strings.Split(r.URL.RawQuery, "&")
+	proofQueryParts := make([]string, 0, len(queryParts))
+	for _, part := range queryParts {
+		key := part
+		if before, _, found := strings.Cut(part, "="); found {
+			key = before
+		}
+		if key == "e2ee_client_id" || key == "e2ee_ts" || key == "e2ee_proof" {
+			continue
+		}
+		if part != "" {
+			proofQueryParts = append(proofQueryParts, part)
+		}
+	}
+	proofQuery := strings.Join(proofQueryParts, "&")
+	if proofQuery == "" {
 		return path
 	}
-	return path + "?" + r.URL.RawQuery
+	return path + "?" + proofQuery
 }
 
 func writeProtectedJSON(w http.ResponseWriter, status int, key []byte, value any) error {
@@ -1883,7 +1908,7 @@ func (h *HTTPHandler) handleFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer rawOut.File.Close()
-		w.Header().Set("Content-Length", strconv.FormatInt(rawOut.Info.Size(), 10))
+		w.Header().Set("Accept-Ranges", "bytes")
 		ext := filepath.Ext(rawOut.RelPath)
 		if mimeType := mime.TypeByExtension(ext); mimeType != "" {
 			w.Header().Set("Content-Type", mimeType)
@@ -1893,8 +1918,7 @@ func (h *HTTPHandler) handleFile(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("download") == "1" {
 			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filepath.Base(rawOut.RelPath)))
 		}
-		w.WriteHeader(http.StatusOK)
-		io.Copy(w, rawOut.File)
+		http.ServeContent(w, r, filepath.Base(rawOut.RelPath), rawOut.Info.ModTime(), rawOut.File)
 		return
 	}
 	if !cachedMTime.IsZero() {
