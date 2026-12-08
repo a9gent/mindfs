@@ -87,6 +87,50 @@ func TestSessionCloseWaitsForUnloadAcrossPages(t *testing.T) {
 	}
 }
 
+func TestHandleStreamedEventsEmitsAsyncQuestionAsAskUserCard(t *testing.T) {
+	s := &session{}
+	var updates []agenttypes.Event
+	s.OnUpdate(func(event agenttypes.Event) {
+		updates = append(updates, event)
+	})
+	events := make(chan codextypes.ThreadEvent, 3)
+	message := &codextypes.AgentMessageItem{
+		ID:       "async-question-1",
+		Type:     "agentMessage",
+		Text:     "Choose one?\n- First\n- Second",
+		Delivery: "async",
+		Questions: []codextypes.AsyncUserInputQuestion{{
+			Title:   "Choose one?",
+			Options: []string{"First", "Second"},
+		}},
+	}
+	events <- &codextypes.ItemStartedEvent{Type: "item.started", Item: message}
+	events <- &codextypes.ItemUpdatedEvent{Type: "item.updated", Item: message}
+	events <- &codextypes.ItemCompletedEvent{Type: "item.completed", Item: message}
+	close(events)
+
+	if err := s.handleStreamedEvents(events); err != nil {
+		t.Fatalf("handleStreamedEvents returned error: %v", err)
+	}
+	if len(updates) != 1 {
+		t.Fatalf("got %d updates, want exactly one ask-user card", len(updates))
+	}
+	if updates[0].Type != agenttypes.EventTypeToolCall {
+		t.Fatalf("event type = %q, want tool_call", updates[0].Type)
+	}
+	toolCall, ok := updates[0].Data.(agenttypes.ToolCall)
+	if !ok {
+		t.Fatalf("event data has type %T, want ToolCall", updates[0].Data)
+	}
+	if toolCall.Kind != agenttypes.ToolKindAskUser || toolCall.RawType != "request_user_input_async" {
+		t.Fatalf("tool call = %#v", toolCall)
+	}
+	questions, ok := toolCall.Meta["questions"].([]agenttypes.AskUserQuestionItem)
+	if !ok || len(questions) != 1 || questions[0].Question != "Choose one?" || len(questions[0].Options) != 2 {
+		t.Fatalf("card questions = %#v", toolCall.Meta["questions"])
+	}
+}
+
 func TestSessionCloseRequiresConfirmedUnload(t *testing.T) {
 	for _, tc := range []struct {
 		name, status, loaded, wantErr string

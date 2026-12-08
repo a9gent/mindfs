@@ -521,6 +521,21 @@ func (h *WSHandler) handleSessionAnswerQuestion(ctx context.Context, conn *webso
 		h.sendWSError(conn, clientID, req.ID, "invalid_request", "answers required")
 		return
 	}
+	manager, err := h.AppContext.GetSessionManager(rootID)
+	if err != nil {
+		h.sendWSError(conn, clientID, req.ID, "session.answer_question_failed", err.Error())
+		return
+	}
+	current, err := manager.Get(ctx, key, 0)
+	if err != nil {
+		h.sendWSError(conn, clientID, req.ID, "session.answer_question_failed", err.Error())
+		return
+	}
+	if agentName == "" {
+		agentName = strings.TrimSpace(session.InferAgentFromSession(current))
+	}
+	userTimestamp := time.Now().UTC()
+	asyncAnswer := false
 	uc := &usecase.Service{Registry: h.AppContext}
 	if err := uc.AnswerQuestion(ctx, usecase.AnswerQuestionInput{
 		RootID:     rootID,
@@ -528,17 +543,45 @@ func (h *WSHandler) handleSessionAnswerQuestion(ctx context.Context, conn *webso
 		Agent:      agentName,
 		ToolUseID:  toolUseID,
 		Answers:    answers,
+		OnStart: func(content string, start usecase.MessageStart) {
+			asyncAnswer = true
+			h.AppContext.BroadcastSessionUserMessageAt(
+				rootID,
+				key,
+				current.Type,
+				current.Name,
+				agentName,
+				start.Model,
+				start.Mode,
+				start.Effort,
+				start.FastService,
+				current.PlanMode,
+				content,
+				userTimestamp,
+				start.BaseExchangeSeq,
+			)
+		},
+		OnUpdate: func(update agenttypes.Event) {
+			h.AppContext.BroadcastSessionUpdate(rootID, key, update)
+		},
 	}); err != nil {
+		h.AppContext.BroadcastSessionError(rootID, key, err.Error())
 		h.sendWSError(conn, clientID, req.ID, "session.answer_question_failed", err.Error())
 		return
 	}
-	if manager, err := h.AppContext.GetSessionManager(rootID); err == nil {
-		if sess, getErr := manager.Get(ctx, key, 0); getErr == nil && sess != nil && strings.TrimSpace(sess.TaskID) != "" {
-			if svc, svcErr := h.AppContext.GetKanbanService(); svcErr == nil {
-				value := false
-				if _, clearErr := svc.UpdateTaskAuxFlags(ctx, rootID, sess.TaskID, kanban.TaskAuxFlagsPatch{AskUserWaiting: &value}, "aux_ask_user_answered"); clearErr != nil {
-					log.Printf("[kanban] ask_user.answered.flag_clear.error root=%s task=%s session=%s err=%v", rootID, sess.TaskID, key, clearErr)
-				}
+	if asyncAnswer {
+		if toolCall, getErr := manager.GetFullToolCall(ctx, key, toolUseID); getErr == nil {
+			h.AppContext.BroadcastSessionUpdate(rootID, key, agenttypes.Event{
+				Type: agenttypes.EventTypeToolUpdate,
+				Data: *toolCall,
+			})
+		}
+		h.AppContext.BroadcastSessionDone(rootID, key, req.ID)
+	} else if current != nil && strings.TrimSpace(current.TaskID) != "" {
+		if svc, svcErr := h.AppContext.GetKanbanService(); svcErr == nil {
+			value := false
+			if _, clearErr := svc.UpdateTaskAuxFlags(ctx, rootID, current.TaskID, kanban.TaskAuxFlagsPatch{AskUserWaiting: &value}, "aux_ask_user_answered"); clearErr != nil {
+				log.Printf("[kanban] ask_user.answered.flag_clear.error root=%s task=%s session=%s err=%v", rootID, current.TaskID, key, clearErr)
 			}
 		}
 	}

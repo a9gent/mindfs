@@ -1320,6 +1320,8 @@ type AnswerQuestionInput struct {
 	Agent      string
 	ToolUseID  string
 	Answers    map[string]string
+	OnStart    func(content string, start MessageStart)
+	OnUpdate   func(agenttypes.Event)
 }
 
 type CancelSessionTurnInput struct {
@@ -1344,10 +1346,12 @@ type SuggestSessionNameInput struct {
 }
 
 var (
-	sessionSendLocksMu sync.Mutex
-	sessionSendLocks   = make(map[string]*sync.Mutex)
-	activeTurnsMu      sync.Mutex
-	activeTurns        = make(map[string]*activeTurnState)
+	sessionSendLocksMu    sync.Mutex
+	sessionSendLocks      = make(map[string]*sync.Mutex)
+	questionAnswerLocksMu sync.Mutex
+	questionAnswerLocks   = make(map[string]*sync.Mutex)
+	activeTurnsMu         sync.Mutex
+	activeTurns           = make(map[string]*activeTurnState)
 )
 
 type activeTurnState struct {
@@ -1362,6 +1366,17 @@ func getSessionSendLock(sessionKey string) *sync.Mutex {
 	if lock == nil {
 		lock = &sync.Mutex{}
 		sessionSendLocks[sessionKey] = lock
+	}
+	return lock
+}
+
+func getQuestionAnswerLock(sessionKey string) *sync.Mutex {
+	questionAnswerLocksMu.Lock()
+	defer questionAnswerLocksMu.Unlock()
+	lock := questionAnswerLocks[sessionKey]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		questionAnswerLocks[sessionKey] = lock
 	}
 	return lock
 }
@@ -3557,6 +3572,9 @@ func (s *Service) AnswerQuestion(ctx context.Context, in AnswerQuestionInput) er
 	if sessionKey == "" {
 		return errors.New("session key required")
 	}
+	answerLock := getQuestionAnswerLock(activeTurnKey(in.RootID, sessionKey))
+	answerLock.Lock()
+	defer answerLock.Unlock()
 	manager, err := s.Registry.GetSessionManager(in.RootID)
 	if err != nil {
 		return err
@@ -3567,30 +3585,136 @@ func (s *Service) AnswerQuestion(ctx context.Context, in AnswerQuestionInput) er
 		if err != nil {
 			return err
 		}
+		if current == nil {
+			return errors.New("session not found")
+		}
 		agentName = strings.TrimSpace(session.InferAgentFromSession(current))
 	}
 	if agentName == "" {
 		return errors.New("agent required")
 	}
-	pool := s.Registry.GetAgentPool()
-	if pool == nil {
-		return errors.New("agent pool unavailable")
-	}
-	sess, ok := pool.Get(agentPoolSessionKey(sessionKey, agentName))
-	if !ok {
-		return errors.New("agent session not found")
-	}
 	answer := agenttypes.AskUserAnswer{
 		ToolUseID: strings.TrimSpace(in.ToolUseID),
 		Answers:   in.Answers,
 	}
-	if err := manager.MarkPendingAskUserAnswered(ctx, sessionKey, answer.ToolUseID, answer.Answers, time.Now()); err != nil {
+	toolCall, err := manager.GetFullToolCall(ctx, sessionKey, answer.ToolUseID)
+	if err != nil {
 		return err
 	}
-	if err := sess.AnswerQuestion(ctx, answer); err != nil {
-		return err
+	if strings.EqualFold(strings.TrimSpace(toolCall.Status), "complete") {
+		return errors.New("question has already been answered")
 	}
-	return nil
+	if isAsyncAskUserToolCall(*toolCall) {
+		content, err := asyncAskUserAnswerMessage(*toolCall, answer.Answers)
+		if err != nil {
+			return err
+		}
+		current, err := manager.Get(ctx, sessionKey, 0)
+		if err != nil {
+			return err
+		}
+		if current == nil {
+			return errors.New("session not found")
+		}
+		mode, effort, fastService := lastSessionRuntimeSettings(current)
+		planMode := current.PlanMode
+		if err := s.SendMessage(ctx, SendMessageInput{
+			RootID:      in.RootID,
+			Key:         sessionKey,
+			Agent:       agentName,
+			Model:       current.Model,
+			Mode:        mode,
+			Effort:      effort,
+			FastService: fastService,
+			PlanMode:    &planMode,
+			Content:     content,
+			OnStart: func(start MessageStart) {
+				if in.OnStart != nil {
+					in.OnStart(content, start)
+				}
+			},
+			OnUpdate: in.OnUpdate,
+		}); err != nil {
+			return err
+		}
+	} else {
+		pool := s.Registry.GetAgentPool()
+		if pool == nil {
+			return errors.New("agent pool unavailable")
+		}
+		sess, ok := pool.Get(agentPoolSessionKey(sessionKey, agentName))
+		if !ok {
+			return errors.New("agent session not found")
+		}
+		if err := sess.AnswerQuestion(ctx, answer); err != nil {
+			return err
+		}
+	}
+	return manager.MarkPendingAskUserAnswered(ctx, sessionKey, answer.ToolUseID, answer.Answers, time.Now())
+}
+
+func isAsyncAskUserToolCall(toolCall agenttypes.ToolCall) bool {
+	if strings.EqualFold(strings.TrimSpace(toolCall.RawType), "request_user_input_async") {
+		return true
+	}
+	async, _ := toolCall.Meta["async"].(bool)
+	return async
+}
+
+func asyncAskUserAnswerMessage(toolCall agenttypes.ToolCall, answers map[string]string) (string, error) {
+	rawQuestions, ok := toolCall.Meta["questions"]
+	if !ok {
+		return "", errors.New("async ask user question metadata missing")
+	}
+	encoded, err := json.Marshal(rawQuestions)
+	if err != nil {
+		return "", fmt.Errorf("encode async ask user questions: %w", err)
+	}
+	var questions []agenttypes.AskUserQuestionItem
+	if err := json.Unmarshal(encoded, &questions); err != nil {
+		return "", fmt.Errorf("decode async ask user questions: %w", err)
+	}
+	if len(questions) == 0 {
+		return "", errors.New("async ask user questions are empty")
+	}
+	lines := make([]string, 0, len(questions))
+	for index, question := range questions {
+		answer := strings.TrimSpace(answers[fmt.Sprintf("q_%d", index)])
+		if answer == "" {
+			return "", fmt.Errorf("answer required for question %d", index+1)
+		}
+		title := strings.TrimSpace(question.Question)
+		if title == "" {
+			title = strings.TrimSpace(question.Header)
+		}
+		if title == "" {
+			title = fmt.Sprintf("Question %d", index+1)
+		}
+		lines = append(lines, fmt.Sprintf("- %s: %s", title, answer))
+	}
+	return "Answers to your questions:\n" + strings.Join(lines, "\n"), nil
+}
+
+func lastSessionRuntimeSettings(current *session.Session) (mode, effort, fastService string) {
+	if current == nil {
+		return "", "", ""
+	}
+	for index := len(current.Exchanges) - 1; index >= 0; index-- {
+		exchange := current.Exchanges[index]
+		if mode == "" {
+			mode = strings.TrimSpace(exchange.Mode)
+		}
+		if effort == "" {
+			effort = strings.TrimSpace(exchange.Effort)
+		}
+		if fastService == "" {
+			fastService = strings.TrimSpace(exchange.FastService)
+		}
+		if mode != "" && effort != "" && fastService != "" {
+			break
+		}
+	}
+	return mode, effort, fastService
 }
 
 func currentAssistantLine(responseText string) int {

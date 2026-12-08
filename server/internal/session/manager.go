@@ -331,11 +331,26 @@ func (m *Manager) MarkPendingAskUserAnswered(_ context.Context, sessionKey, call
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.pendingToolCalls == nil || m.pendingToolCalls[sessionKey] == nil {
-		return errors.New("pending tool call not found")
-	}
-	existing, ok := m.pendingToolCalls[sessionKey][callID]
+	existing, ok := m.pendingFullToolCallUnsafe(sessionKey, callID)
 	if !ok {
+		entries, err := m.loadExchangeAuxEntries(sessionKey, 0)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if entry.ToolCall == nil || strings.TrimSpace(entry.ToolCall.CallID) != callID {
+				continue
+			}
+			if existing == nil {
+				call := cloneToolCall(*entry.ToolCall)
+				existing = &call
+			} else {
+				merged := mergeToolCall(*existing, *entry.ToolCall)
+				existing = &merged
+			}
+		}
+	}
+	if existing == nil {
 		return errors.New("pending tool call not found")
 	}
 	if existing.Kind != "" && existing.Kind != agenttypes.ToolKindAskUser {
@@ -352,8 +367,65 @@ func (m *Manager) MarkPendingAskUserAnswered(_ context.Context, sessionKey, call
 	existing.Kind = agenttypes.ToolKindAskUser
 	existing.Status = "complete"
 	existing.Meta = meta
-	m.pendingToolCalls[sessionKey][callID] = existing
+	if err := m.replacePersistedAskUserToolCall(sessionKey, callID, *existing); err != nil {
+		return err
+	}
+	if m.pendingToolCalls == nil {
+		m.pendingToolCalls = make(map[string]map[string]agenttypes.ToolCall)
+	}
+	if m.pendingToolCalls[sessionKey] == nil {
+		m.pendingToolCalls[sessionKey] = make(map[string]agenttypes.ToolCall)
+	}
+	m.pendingToolCalls[sessionKey][callID] = *existing
 	return nil
+}
+
+func (m *Manager) replacePersistedAskUserToolCall(sessionKey, callID string, toolCall agenttypes.ToolCall) error {
+	path, err := m.auxPath(sessionKey)
+	if err != nil {
+		return err
+	}
+	payload, err := m.root.ReadMetaFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if len(payload) == 0 {
+		return nil
+	}
+
+	lines := strings.Split(strings.TrimSuffix(string(payload), "\n"), "\n")
+	replaced := false
+	for index, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var entry map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			continue
+		}
+		var existing agenttypes.ToolCall
+		if err := json.Unmarshal(entry["toolcall"], &existing); err != nil || strings.TrimSpace(existing.CallID) != callID {
+			continue
+		}
+		encodedToolCall, err := json.Marshal(toolCall)
+		if err != nil {
+			return err
+		}
+		entry["toolcall"] = encodedToolCall
+		encodedEntry, err := json.Marshal(entry)
+		if err != nil {
+			return err
+		}
+		lines[index] = string(encodedEntry)
+		replaced = true
+	}
+	if !replaced {
+		return nil
+	}
+	return m.root.WriteMetaFile(path, []byte(strings.Join(lines, "\n")+"\n"))
 }
 
 func (m *Manager) ClearPendingExchangeAux(_ context.Context, sessionKey string) {

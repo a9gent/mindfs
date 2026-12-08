@@ -656,3 +656,54 @@ func TestManagerMarkPendingAskUserAnsweredMergesAnswers(t *testing.T) {
 		t.Fatalf("answeredAt = %#v, want %s", toolCall.Meta["answeredAt"], answeredAt.Format(time.RFC3339Nano))
 	}
 }
+
+func TestManagerMarkPendingAskUserAnsweredPersistsToolCallUpdate(t *testing.T) {
+	root := rootfs.NewRootInfo("mindfs", "mindfs", t.TempDir())
+	manager := NewManager(root)
+	created, err := manager.Create(context.Background(), CreateInput{Type: TypeChat, Name: "Chat"})
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+
+	callID := "async-ask-1"
+	toolCall := agenttypes.ToolCall{
+		CallID:  callID,
+		Title:   "Choose a destination?",
+		Status:  "running",
+		Kind:    agenttypes.ToolKindAskUser,
+		RawType: "request_user_input_async",
+		Meta: map[string]any{
+			"toolUseId": callID,
+			"async":     true,
+			"questions": []agenttypes.AskUserQuestionItem{{Question: "Choose a destination?"}},
+		},
+	}
+	if err := manager.AddExchangeAux(context.Background(), created.Key, ExchangeAux{
+		Seq:      1,
+		Line:     0,
+		ToolCall: &toolCall,
+	}); err != nil {
+		t.Fatalf("add ask user aux: %v", err)
+	}
+	if err := manager.MarkPendingAskUserAnswered(context.Background(), created.Key, callID, map[string]string{
+		"q_0": "The coast",
+	}, time.Time{}); err != nil {
+		t.Fatalf("mark answered: %v", err)
+	}
+
+	items, err := manager.GetExchangeAux(context.Background(), created.Key, 0)
+	if err != nil {
+		t.Fatalf("get exchange aux after reload: %v", err)
+	}
+	if len(items[1]) != 1 || items[1][0].ToolCall == nil {
+		t.Fatalf("persisted aux = %#v, want one tool call", items[1])
+	}
+	persisted := items[1][0].ToolCall
+	if persisted.Status != "complete" {
+		t.Fatalf("persisted status = %q, want complete", persisted.Status)
+	}
+	answers, ok := persisted.Meta["answers"].(map[string]any)
+	if !ok || answers["q_0"] != "The coast" {
+		t.Fatalf("persisted answers = %#v", persisted.Meta["answers"])
+	}
+}
