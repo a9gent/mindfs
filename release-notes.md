@@ -1,3 +1,14 @@
+# MindFS v0.6.0
+
+## 优化和修复
+- 修复 Windows 上文件操作死锁问题
+- 修复 codex 普通模式下的 ask user 卡片没有弹出
+- 优化打开页面后的 ws 链接速度
+- 在线播放视频文件
+- 优化 codex toolcall 展示
+- antigravity 使用原生 acp 替换原来的 adapter
+
+
 # MindFS v0.5.9
 
 ## 优化和修复
