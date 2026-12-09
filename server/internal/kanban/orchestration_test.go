@@ -229,7 +229,7 @@ func TestNewInstructionsReopenOnlyTargetAndPreserveResults(t *testing.T) {
 		if exec.Run.ID == done.StageRuns[1].ID || exec.Task.MainSessionKey != done.Task.MainSessionKey || !strings.Contains(exec.Prompt, "fix edge case") {
 			t.Error("follow-up did not reuse session with a new execution and message")
 		}
-		for _, redundant := range []string{`"message"`, "parent_task_id:", "parent_session_key:", "plan_version:", "Read mindfs -orchestration", "## 共享上下文", "## MindFS execution", "root_id:", "task_id:", "## 前置任务"} {
+		for _, redundant := range []string{`"message"`, "parent_task_id:", "parent_session_key:", "plan_version:", "## 共享上下文", "## MindFS execution", "root_id:", "task_id:", "## 前置任务"} {
 			if strings.Contains(exec.Prompt, redundant) {
 				t.Errorf("redundant follow-up prompt content: %s", redundant)
 			}

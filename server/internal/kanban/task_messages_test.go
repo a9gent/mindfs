@@ -246,9 +246,10 @@ func TestTaskMessagesIgnoreSchedulingAndSerializeReplies(t *testing.T) {
 			t.Error("reply acquired task slot or changed session")
 		}
 		n := calls.Add(1)
+		wantInstructions := "\n\nRead mindfs -orchestration for CLI usage. Report with -from-task; set completed: true when the current stage is complete."
 		if n == 1 {
-			if exec.Prompt != "first reply" {
-				t.Error("first reply missing")
+			if exec.Prompt != "first reply"+wantInstructions {
+				t.Errorf("unexpected first reply prompt: %q", exec.Prompt)
 			}
 			if _, err := s.ManagedAction(ctx, g.RootID, task.ID, "to-task", ManagedInput{Message: "second reply"}); err != nil {
 				return err
@@ -258,8 +259,8 @@ func TestTaskMessagesIgnoreSchedulingAndSerializeReplies(t *testing.T) {
 				t.Error("new message disrupted active turn")
 			}
 		} else if n == 2 {
-			if exec.Prompt != "second reply" {
-				t.Error("reply duplicated or lost")
+			if exec.Prompt != "second reply"+wantInstructions {
+				t.Errorf("unexpected second reply prompt: %q", exec.Prompt)
 			}
 		} else {
 			t.Error("unexpected extra turn")
