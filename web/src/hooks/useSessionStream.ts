@@ -145,7 +145,7 @@ function assistantSegmentItem(
   segmentIndex: number,
   includeContextWindow: boolean,
 ): TimelineItem | null {
-  if (!content) {
+  if (!content || content.trim() === "") {
     return null;
   }
   return {
