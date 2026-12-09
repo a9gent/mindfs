@@ -643,30 +643,37 @@ func (s *session) consumeMessages() {
 			// telemetry for clients that render token counters, but MindFS does
 			// not currently expose it in the session timeline.
 		case claudeagent.ResultMessage:
-			// End-of-turn boundary. Claude may place the final text here when no
-			// incremental tokens were streamed, so emit it as a last fallback.
-			s.flushAllDeltas()
-			if !s.sawMessageText && strings.TrimSpace(m.Result) != "" {
-				s.emitMessageChunk(m.Result)
-			}
-			s.updateContextWindow(m)
 			s.logRawMessage(raw)
-			contextWindow, _ := s.ContextWindow(context.Background())
-			tokenUsage := claudeTokenUsage(m)
-			s.emit(types.Event{
-				Type:      types.EventTypeMessageDone,
-				SessionID: s.SessionID(),
-				Data:      types.MessageDone{ContextWindow: contextWindow, TokenUsage: tokenUsage},
-			})
-			s.completeTurn(resultErr(m))
-			s.sawDelta = false
-			s.sawMessageText = false
+			s.handleResultMessage(m)
 		default:
 			s.logRawMessage(raw)
 		}
 	}
 
 	s.failPendingTurns(errors.New("response stream ended unexpectedly"))
+}
+
+func (s *session) handleResultMessage(msg claudeagent.ResultMessage) {
+	// On resume, Claude can finish processing an older task notification while
+	// a user prompt is already queued. The notification has its own result.
+	if msg.Origin != nil && msg.Origin.Kind == claudeagent.MessageOriginKindTaskNotification {
+		return
+	}
+
+	s.flushAllDeltas()
+	if !s.sawMessageText && strings.TrimSpace(msg.Result) != "" {
+		s.emitMessageChunk(msg.Result)
+	}
+	s.updateContextWindow(msg)
+	contextWindow, _ := s.ContextWindow(context.Background())
+	s.emit(types.Event{
+		Type:      types.EventTypeMessageDone,
+		SessionID: s.SessionID(),
+		Data:      types.MessageDone{ContextWindow: contextWindow, TokenUsage: claudeTokenUsage(msg)},
+	})
+	s.sawDelta = false
+	s.sawMessageText = false
+	s.completeTurn(resultErr(msg))
 }
 
 func (s *session) handlePartialAssistantMessage(rawEvent json.RawMessage, meta subagentMeta) {

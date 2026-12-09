@@ -190,6 +190,69 @@ func TestClaudeTaskNotificationEmitsTerminalTaskUpdate(t *testing.T) {
 	}
 }
 
+func TestClaudeTaskNotificationResultDoesNotCompletePendingPrompt(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		origin *claudeagent.MessageOrigin
+	}{
+		{name: "human", origin: &claudeagent.MessageOrigin{Kind: claudeagent.MessageOriginKindHuman}},
+		{name: "legacy result without origin"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var events []types.Event
+			s := &session{onUpdate: func(event types.Event) {
+				events = append(events, event)
+			}}
+			waiter := make(chan error, 1)
+			s.enqueueTurn(waiter)
+
+			// Claude can send this immediately after resuming a session,
+			// before it processes the prompt already waiting for a result.
+			msg, err := claudeagent.ParseMessage([]byte(`{
+				"type":"result","subtype":"success","result":"",
+				"origin":{"kind":"task-notification"},
+				"usage":{"input_tokens":0,"output_tokens":0}
+			}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.handleResultMessage(msg.(claudeagent.ResultMessage))
+			if len(events) != 0 {
+				t.Fatalf("task notification result emitted events: %#v", events)
+			}
+			select {
+			case err := <-waiter:
+				t.Fatalf("task notification completed the pending prompt: %v", err)
+			default:
+			}
+
+			s.handleResultMessage(claudeagent.ResultMessage{
+				Subtype: "success",
+				Origin:  tc.origin,
+				Result:  "Reply to the pending prompt",
+				Usage:   &claudeagent.NonNullableUsage{InputTokens: 15, OutputTokens: 7},
+			})
+			select {
+			case err := <-waiter:
+				if err != nil {
+					t.Fatal(err)
+				}
+			default:
+				t.Fatal("prompt result did not complete the pending prompt")
+			}
+			if len(events) != 2 || events[0].Type != types.EventTypeMessageChunk || events[1].Type != types.EventTypeMessageDone {
+				t.Fatalf("prompt events = %#v, want reply followed by completion", events)
+			}
+			if chunk := events[0].Data.(types.MessageChunk); chunk.Content != "Reply to the pending prompt" {
+				t.Fatalf("unexpected reply: %q", chunk.Content)
+			}
+			if usage := events[1].Data.(types.MessageDone).TokenUsage; usage == nil || usage.InputTokens != 15 || usage.OutputTokens != 7 {
+				t.Fatalf("unexpected prompt usage: %#v", usage)
+			}
+		})
+	}
+}
+
 func TestClaudeLocalBashTaskLifecycleIsIgnored(t *testing.T) {
 	events := make([]types.Event, 0, 3)
 	s := &session{sessionID: "claude-session", onUpdate: func(event types.Event) {
