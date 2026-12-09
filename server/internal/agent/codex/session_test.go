@@ -311,6 +311,60 @@ func TestHandleRawEventTurnPlanUpdatedEmitsTodoUpdate(t *testing.T) {
 	}
 }
 
+func TestMapJavaScriptToolCall(t *testing.T) {
+	tests := []struct {
+		name       string
+		raw        string
+		wantStatus string
+		wantParts  []string
+	}{
+		{
+			name:       "text result",
+			raw:        `{"id":"js-1","server":"cua_repl","tool":"js","arguments":{"code":"await cua.getState();","title":"查看浏览器"},"result":{"content":[{"type":"text","text":"browser ready"}]},"status":"completed"}`,
+			wantStatus: "complete",
+			wantParts:  []string{"~~~js\nawait cua.getState();\n~~~", "~~~text\nbrowser ready\n~~~"},
+		},
+		{
+			name:       "structured result",
+			raw:        `{"id":"js-1","server":"cua_repl","tool":"js","arguments":{"code":"getState()","title":"查看浏览器"},"result":{"content":"ok","structuredContent":{"ready":true}},"status":"completed"}`,
+			wantStatus: "complete",
+			wantParts:  []string{"~~~js\ngetState()\n~~~", "~~~text\nok\n~~~", "~~~json\n{\n  \"ready\": true\n}\n~~~"},
+		},
+		{
+			name:       "failure",
+			raw:        `{"id":"js-1","server":"cua_repl","tool":"js","arguments":{"code":"throw Error()","title":"查看浏览器"},"error":{"message":"execution failed"},"status":"failed"}`,
+			wantStatus: "failed",
+			wantParts:  []string{"~~~js\nthrow Error()\n~~~", "~~~text\nexecution failed\n~~~"},
+		},
+		{
+			name:       "running with embedded fence",
+			raw:        `{"id":"js-1","server":"cua_repl","tool":"js","arguments":{"code":"console.log('~~~')","title":"查看浏览器"},"status":"inProgress"}`,
+			wantStatus: "running",
+			wantParts:  []string{"~~~~js\nconsole.log('~~~')\n~~~~"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var item codexsdk.McpToolCallItem
+			if err := json.Unmarshal([]byte(tt.raw), &item); err != nil {
+				t.Fatal(err)
+			}
+			got, ok := mapToolItem(&item, false)
+			if !ok || got.Title != "查看浏览器" || got.Status != tt.wantStatus || got.CallID != "js-1" {
+				t.Fatalf("tool call = %#v", got)
+			}
+			if len(got.Content) != len(tt.wantParts) {
+				t.Fatalf("content = %#v", got.Content)
+			}
+			for i, want := range tt.wantParts {
+				if got.Content[i].Type != "text" || got.Content[i].Text != want {
+					t.Fatalf("content[%d] = %#v, want %q", i, got.Content[i], want)
+				}
+			}
+		})
+	}
+}
+
 func TestMapToolItemWebSearch(t *testing.T) {
 	toolCall, ok := mapToolItem(&codexsdk.WebSearchItem{
 		ID:    "search-1",

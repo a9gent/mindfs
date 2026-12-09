@@ -1290,12 +1290,19 @@ func mapToolItem(item codexsdk.ThreadItem, started bool) (types.ToolCall, bool) 
 			"server":  v.Server,
 			"tool":    v.Tool,
 		}
+		title := firstNonEmpty(v.Tool, "mcp_tool")
+		content := errorContent(v.Error)
+		if v.Server == "cua_repl" && v.Tool == "js" {
+			args := importedCodexInputObject(v.Arguments)
+			title = firstNonEmpty(asString(args["title"]), title)
+			content = codexJavaScriptContent(asString(args["code"]), v.Result, v.Error)
+		}
 		return types.ToolCall{
 			CallID:  v.ID,
-			Title:   firstNonEmpty(v.Tool, "mcp_tool"),
+			Title:   title,
 			Status:  status,
 			Kind:    types.ToolKindOther,
-			Content: errorContent(v.Error),
+			Content: content,
 			RawType: "mcpToolCall",
 			Meta:    meta,
 		}, true
@@ -1584,6 +1591,58 @@ func isToolItem(item codexsdk.ThreadItem) bool {
 	default:
 		return false
 	}
+}
+
+func codexJavaScriptContent(code string, result *codexsdk.McpToolCallResult, callError *codexsdk.McpToolCallError) []types.ToolCallContentItem {
+	var content []types.ToolCallContentItem
+	appendBlock := func(language, value string) {
+		if strings.TrimSpace(value) == "" {
+			return
+		}
+		fence := "~~~"
+		for strings.Contains(value, fence) {
+			fence += "~"
+		}
+		content = append(content, types.ToolCallContentItem{
+			Type: "text",
+			Text: fence + language + "\n" + value + "\n" + fence,
+		})
+	}
+	appendResult := func(value any) {
+		if value == nil {
+			return
+		}
+		if block, ok := value.(map[string]any); ok && block["type"] == "text" {
+			value = block["text"]
+		}
+		if plain, ok := value.(string); ok {
+			appendBlock("text", plain)
+		} else if value != nil {
+			if encoded, err := json.MarshalIndent(value, "", "  "); err == nil {
+				appendBlock("json", string(encoded))
+			}
+		}
+	}
+
+	appendBlock("js", code)
+	if result != nil {
+		if blocks, ok := result.Content.([]any); ok {
+			for _, block := range blocks {
+				appendResult(block)
+			}
+		} else {
+			appendResult(result.Content)
+		}
+		if result.StructuredContent != nil {
+			if encoded, err := json.MarshalIndent(result.StructuredContent, "", "  "); err == nil {
+				appendBlock("json", string(encoded))
+			}
+		}
+	}
+	if callError != nil {
+		appendBlock("text", callError.Message)
+	}
+	return content
 }
 
 func errorContent(err *codexsdk.McpToolCallError) []types.ToolCallContentItem {
