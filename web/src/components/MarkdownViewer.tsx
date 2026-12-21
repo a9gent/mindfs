@@ -1061,6 +1061,7 @@ function MarkdownViewerInner({
 export const MarkdownViewer = memo(MarkdownViewerInner, (prev, next) => (
   prev.content === next.content &&
   prev.currentPath === next.currentPath &&
+  prev.onFileClick === next.onFileClick &&
   prev.root === next.root &&
   prev.targetLine === next.targetLine &&
   prev.isVisible === next.isVisible &&

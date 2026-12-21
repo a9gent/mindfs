@@ -7,6 +7,7 @@ import { ToolCallCard, renderToolIcon, type ToolCallViewCache } from "./stream/T
 import { AgentIcon } from "./AgentIcon";
 import { InlineTokenText } from "./InlineTokenText";
 import { MarkdownViewer } from "./MarkdownViewer";
+import { resolveSessionMarkdownPath } from "../services/fileNavigation";
 import { fetchProofProtectedBlob } from "../services/file";
 import type { ExchangeAux, RelatedFile, TokenUsage, ToolCall } from "../services/session";
 import { savePrompt } from "../services/prompts";
@@ -81,6 +82,7 @@ type SessionViewerProps = SessionHeaderActions & {
   } | null;
   rootId?: string | null;
   rootPath?: string | null;
+  markdownWorktreePath?: string;
   interactionMode?: "main" | "drawer";
   targetSeq?: number;
   gitFileStatsByPath?: Record<
@@ -1060,6 +1062,7 @@ function SessionViewerInner({
   slashCommandResult = null,
   rootId,
   rootPath,
+  markdownWorktreePath,
   interactionMode = "main",
   targetSeq = 0,
   targetSeqRequestKey = "",
@@ -1097,6 +1100,11 @@ function SessionViewerInner({
   const scrollEndRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const onFileClickRef = useRef(onFileClick);
+  const handleMarkdownFileClick = useCallback((path: string) => {
+    onFileClickRef.current?.({
+      path: resolveSessionMarkdownPath(path, rootPath, markdownWorktreePath),
+    });
+  }, [rootPath, markdownWorktreePath]);
   const copyResetTimersRef = useRef<Record<string, number>>({});
   const relatedFilesDefaultStateRef = useRef<string>("");
   const userSummaryRootRef = useRef<HTMLDivElement | null>(null);
@@ -2284,7 +2292,7 @@ function SessionViewerInner({
               <MarkdownViewer
                 content={item.content || ""}
                 root={rootId || undefined}
-                onFileClick={(path) => onFileClickRef.current?.({ path })}
+                onFileClick={handleMarkdownFileClick}
               />
             </div>
             {!hideAssistantMeta && (
@@ -2668,7 +2676,7 @@ function SessionViewerInner({
             <MarkdownViewer
               content={content}
               root={rootId || undefined}
-              onFileClick={(path) => onFileClickRef.current?.({ path })}
+              onFileClick={handleMarkdownFileClick}
             />
           </div>
         ) : null}
@@ -3308,6 +3316,7 @@ export const SessionViewer = memo(
     prev.loading === next.loading &&
     prev.rootId === next.rootId &&
     prev.rootPath === next.rootPath &&
+    prev.markdownWorktreePath === next.markdownWorktreePath &&
     prev.interactionMode === next.interactionMode &&
     prev.targetSeq === next.targetSeq &&
     prev.targetSeqRequestKey === next.targetSeqRequestKey &&
