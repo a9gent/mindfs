@@ -13,7 +13,7 @@ import React, {
 import { resolveInputSession } from "./services/inputSession";
 import { useProjectSessionView } from "./hooks/useProjectSessionView";
 import { FileEditStore, fileEditKey } from "./services/fileEditing";
-import { normalizePathForRoot, shouldRedirectToRelayNodes } from "./services/fileNavigation";
+import { normalizePathForRoot, sessionWorktreePath, shouldRedirectToRelayNodes } from "./services/fileNavigation";
 import { getViewModeSystemPrompt } from "./renderer/viewCatalog";
 import { Renderer } from "./renderer/Renderer";
 import {
@@ -11682,6 +11682,7 @@ export function App({ onGoHome }: AppProps) {
   const sessionView = (
     <SessionViewer
       session={selectedSessionSnapshot}
+      markdownWorktreePath={sessionWorktreePath(selectedSessionSnapshot, taskDetailsById)}
       onRenameSession={selectedSessionSnapshot ? (name) => handleRenameSession(selectedSessionSnapshot, name) : undefined}
       onDeleteSession={selectedSessionSnapshot ? () => void handleDeleteSession(selectedSessionSnapshot) : undefined}
       onDetachSession={selectedSessionSnapshot?.parent_session_key ? () => void handleDetachSession(selectedSessionSnapshot) : undefined}
@@ -14914,6 +14915,7 @@ export function App({ onGoHome }: AppProps) {
             {drawerSessionSnapshot ? (
               <SessionViewer
                 session={drawerSessionSnapshot}
+                markdownWorktreePath={sessionWorktreePath(drawerSessionSnapshot, taskDetailsById)}
                 agents={availableAgents}
                 slashCommandResult={slashCommandResultForSession(
                   currentRootId,
